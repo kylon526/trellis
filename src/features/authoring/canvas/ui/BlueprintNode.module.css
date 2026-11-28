@@ -1,0 +1,32 @@
+/* Enlarge only the hit area: React Flow still measures and anchors to the 16px pin. */
+.pinRow[data-connecting="true"] .dataPin::after {
+  content: attr(data-label);
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  height: 28px;
+  padding: 0 16px 0 32px;
+  left: -10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: transparent;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: crosshair;
+}
+
+.pinRow[data-connecting="true"] .dataPin:global(.source)::after {
+  left: auto;
+  right: -10px;
+  padding: 0 32px 0 16px;
+}
+
+.pinRow[data-connecting="true"] > span {
+  pointer-events: none;
+}
+
+.pinRow[data-drop-state="invalid"] .dataPin::after {
+  cursor: not-allowed;
+}

@@ -1,0 +1,257 @@
+name: Repository Validation
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repository-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate application
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      CI: true
+      SUPABASE_TELEMETRY_DISABLED: 1
+
+      PLAYWRIGHT_AUTH_BASE_EMAIL: admin@agent-authoring.test
+      PLAYWRIGHT_BASE_URL: http://127.0.0.1:3001
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
+      PLAYWRIGHT_WORKERS: 1
+      # Local-only fixture credential shared by the server and direct-API tests.
+      TRELLIS_RUN_API_KEY: trellis-ci-runtime-fixture
+
+      ESLINT_CACHE_LOCATION: ${{ github.workspace }}/.cache/eslint/.eslintcache
+      TSC_BUILD_INFO_PATH: ${{ github.workspace }}/.cache/typescript/ci.tsbuildinfo
+
+    steps:
+      - name: Check out pull-request revision
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          package-manager-cache: true
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Restore validation caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            .next/cache
+            .cache/eslint
+            .cache/typescript
+            .cache/ms-playwright
+          key: >-
+            ${{ runner.os }}-validation-${{
+              hashFiles(
+                'package-lock.json',
+                'next.config.ts',
+                'tsconfig.json',
+                'eslint.config.mjs',
+                'playwright.config.ts'
+              )
+            }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-validation-${{ hashFiles('package-lock.json', 'next.config.ts', 'tsconfig.json', 'eslint.config.mjs', 'playwright.config.ts') }}-
+            ${{ runner.os }}-validation-
+
+      - name: Lint repository
+        id: lint
+        shell: bash
+        run: |
+          mkdir -p "$(dirname "$ESLINT_CACHE_LOCATION")"
+
+          npx eslint \
+            --cache \
+            --cache-location "$ESLINT_CACHE_LOCATION" \
+            .
+
+      - name: Type-check repository
+        id: typecheck
+        shell: bash
+        run: |
+          mkdir -p "$(dirname "$TSC_BUILD_INFO_PATH")"
+
+          npx tsc \
+            --noEmit \
+            --pretty false \
+            --incremental \
+            --tsBuildInfoFile "$TSC_BUILD_INFO_PATH"
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 2.120.0
+
+      - name: Start local Supabase and apply migrations
+        id: supabase
+        run: npm run supabase:start
+
+      - name: Export local Supabase environment
+        id: supabase-environment
+        shell: bash
+        run: |
+          ENV_FILE="$RUNNER_TEMP/trellis-supabase.env"
+
+          supabase status -o env \
+            --override-name api.url=NEXT_PUBLIC_SUPABASE_URL \
+            --override-name auth.anon_key=NEXT_PUBLIC_SUPABASE_ANON_KEY \
+            --override-name auth.service_role_key=SUPABASE_SERVICE_ROLE_KEY \
+            | sed -E 's/^([^=]+)="(.*)"$/\1=\2/' \
+            > "$ENV_FILE"
+
+          cat "$ENV_FILE" >> "$GITHUB_ENV"
+
+          DB_URL_VALUE="$(
+            sed -n 's/^DB_URL=//p' "$ENV_FILE" | head -n 1
+          )"
+
+          if [ -n "$DB_URL_VALUE" ]; then
+            echo "DATABASE_URL=$DB_URL_VALUE" >> "$GITHUB_ENV"
+          fi
+
+      - name: Recreate and verify the live database baseline
+        id: database-baseline
+        run: |
+          npm run db:reset
+          npm run verify:live-schema
+          npm run verify:execution-lineage
+
+      - name: Prime Playwright authentication
+        run: npm run playwright:prime-auth-password
+
+      - name: Install Chromium and system dependencies
+        run: npx playwright install --with-deps chromium
+
+      - name: Build application against local Supabase
+        id: build
+        run: npm run build
+
+      - name: Start production application server
+        id: server
+        shell: bash
+        run: |
+          SERVER_LOG="$RUNNER_TEMP/trellis-next.log"
+          SERVER_PID="$RUNNER_TEMP/trellis-next.pid"
+
+          nohup npx next start \
+            --hostname 127.0.0.1 \
+            --port 3001 \
+            > "$SERVER_LOG" 2>&1 &
+
+          echo "$!" > "$SERVER_PID"
+
+      - name: Wait for application readiness
+        id: readiness
+        shell: bash
+        run: |
+          SERVER_LOG="$RUNNER_TEMP/trellis-next.log"
+
+          for attempt in $(seq 1 60); do
+            if curl \
+              --silent \
+              --show-error \
+              --fail \
+              http://127.0.0.1:3001/login \
+              > /dev/null
+            then
+              echo "Application is ready."
+              exit 0
+            fi
+
+            sleep 2
+          done
+
+          echo "Application did not become ready within 120 seconds."
+
+          if [ -f "$SERVER_LOG" ]; then
+            echo "Application server log:"
+            cat "$SERVER_LOG"
+          fi
+
+          exit 1
+
+      - name: Run Chromium end-to-end suite
+        id: chromium-e2e
+        run: npm run test:e2e:ci
+
+      - name: Upload validation artifacts
+        id: artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: repository-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            playwright-report
+            test-results/e2e
+            ${{ runner.temp }}/trellis-next.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop local services
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          SERVER_PID="$RUNNER_TEMP/trellis-next.pid"
+
+          if [ -f "$SERVER_PID" ]; then
+            PID="$(cat "$SERVER_PID")"
+
+            if kill -0 "$PID" 2>/dev/null; then
+              kill "$PID"
+            fi
+          fi
+
+          npm run supabase:stop
+
+      - name: Write validation summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Repository validation"
+            echo
+            echo "| Validation stage | Result |"
+            echo "| --- | --- |"
+            echo "| Lint | ${{ steps.lint.outcome }} |"
+            echo "| TypeScript | ${{ steps.typecheck.outcome }} |"
+            echo "| Local Supabase | ${{ steps.supabase.outcome }} |"
+            echo "| Fresh database baseline | ${{ steps.database-baseline.outcome }} |"
+            echo "| Supabase environment | ${{ steps.supabase-environment.outcome }} |"
+            echo "| Application build | ${{ steps.build.outcome }} |"
+            echo "| Application readiness | ${{ steps.readiness.outcome }} |"
+            echo "| Chromium E2E | ${{ steps.chromium-e2e.outcome }} |"
+            echo "| Artifact upload | ${{ steps.artifacts.outcome }} |"
+            echo
+            echo "### Execution policy"
+            echo
+            echo "- Pull requests and pushes to main run the same complete Chromium suite."
+            echo "- Supabase is local to this GitHub Actions runner."
+            echo "- No hosted Supabase environment is used."
+          } >> "$GITHUB_STEP_SUMMARY"

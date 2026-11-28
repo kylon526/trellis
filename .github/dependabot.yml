@@ -1,0 +1,82 @@
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/New_York
+
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
+    commit-message:
+      prefix: chore
+      include: scope
+
+    groups:
+      # Keep Next.js, React, and their companion packages together.
+      framework:
+        patterns:
+          - next
+          - eslint-config-next
+          - react
+          - react-dom
+          - "@types/react"
+          - "@types/react-dom"
+
+      ai-runtime:
+        patterns:
+          - "@langchain/*"
+          - langchain
+          - ai
+          - openai
+        update-types:
+          - minor
+          - patch
+
+      routine-updates:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+      security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+    # Temporary compatibility holds documented in README.md.
+    ignore:
+      - dependency-name: eslint
+        versions: [">=10.0.0"]
+      - dependency-name: typescript
+        versions: [">=7.0.0"]
+      - dependency-name: eslint-plugin-react-hooks
+        versions: [">=7.1.0"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:30"
+      timezone: America/New_York
+
+    open-pull-requests-limit: 2
+
+    commit-message:
+      prefix: chore
+      include: scope
+
+    groups:
+      actions:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
