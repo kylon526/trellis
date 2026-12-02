@@ -1,18 +1,29 @@
 import { NextResponse } from "next/server.js";
 import { createClient } from "./server";
 
-export async function requireAuthenticatedSupabase() {
+export async function requireAuthenticatedSupabase(
+  requireAuth: boolean = true
+) {
+  console.log("Debug: requireAuth is", requireAuth);
   const sessionClient = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await sessionClient.auth.getUser();
+  let user = null;
+  let error = null;
 
-  if (error || !user) {
-    return {
-      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
-    };
+  if (requireAuth) {
+    console.log("Debug: entering requireAuth block");
+    const {
+      data: { user: authUser },
+      error: authError,
+    } = await sessionClient.auth.getUser();
+    user = authUser;
+    error = authError;
+    if (error || !user) {
+      console.log("Debug: auth failed", error);
+      return {
+        response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      };
+    }
   }
 
-  return { supabase: sessionClient, user };
+  return { supabase: sessionClient, user: user as any };
 }
