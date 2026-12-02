@@ -4,7 +4,7 @@ import { requireAuthenticatedSupabase } from "@/src/infrastructure/supabase/rout
 
 export async function GET() {
   try {
-    const auth = await requireAuthenticatedSupabase();
+    const auth = await requireAuthenticatedSupabase(true);
     if ("response" in auth) return auth.response;
 
     const { supabase } = auth;
@@ -25,7 +25,7 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const auth = await requireAuthenticatedSupabase();
+    const auth = await requireAuthenticatedSupabase(true);
     if ("response" in auth) return auth.response;
 
     const { supabase, user } = auth;

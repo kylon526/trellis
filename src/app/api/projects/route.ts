@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
-import { getRequestId, safeLogActivity } from "@/src/infrastructure/activity-log";
+import {
+  getRequestId,
+  safeLogActivity,
+} from "@/src/infrastructure/activity-log";
 import { requireAuthenticatedSupabase } from "@/src/infrastructure/supabase/route-auth";
 
 export async function GET(req: Request) {
+  console.log("GET /api/projects called");
   try {
-    const auth = await requireAuthenticatedSupabase();
+    const auth = await requireAuthenticatedSupabase(true);
+    console.log("Auth result:", auth);
     if ("response" in auth) return auth.response;
 
     const { supabase } = auth;
@@ -32,7 +37,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const auth = await requireAuthenticatedSupabase();
+    const auth = await requireAuthenticatedSupabase(true);
     if ("response" in auth) return auth.response;
 
     const { supabase, user } = auth;
